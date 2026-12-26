@@ -1,0 +1,56 @@
+# ---- Model weights (NEVER commit .gguf files) ----
+models/*.gguf
+models/**/*.gguf
+*.gguf
+
+# ---- Python ----
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.tox/
+
+# ---- Virtual environments ----
+.venv/
+venv/
+env/
+ENV/
+
+# ---- Secrets / env ----
+.env
+*.env
+.env.*
+
+# ---- OS / editor junk ----
+Thumbs.db
+ehthumbs.db
+Desktop.ini
+.DS_Store
+*.swp
+*.swo
+.vscode/
+.idea/
+
+# ---- Logs ----
+*.log
+logs/
+
+# ---- Build / dist artifacts ----
+build/
+dist/
+*.spec
+__pyinstaller/
+
+# ---- Local runtime state (persisted at runtime, not source) ----
+*.db
+*.sqlite
+*.sqlite3
+runtime_state.json
+state.json
+
+# ---- Ember runtime artifacts ----
+notes/
+screenshots/

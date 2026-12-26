@@ -1,0 +1,87 @@
+{
+  "model_dir": "models",
+  "slots": {
+    "orchestrator": {
+      "path": "",
+      "auto_detected": true
+    },
+    "coder": {
+      "path": "",
+      "auto_detected": true
+    },
+    "backup": {
+      "path": "",
+      "auto_detected": true
+    }
+  },
+  "inference": {
+    "n_ctx": 4096,
+    "n_ctx_max": 8192,
+    "n_gpu_layers": -1,
+    "fallback_gpu_layers": [
+      24,
+      16
+    ],
+    "n_threads": 6,
+    "temperature": 0.7,
+    "top_p": 0.9,
+    "max_tokens": 1024
+  },
+  "routing": {
+    "coder_idle_timeout_sec": 90,
+    "coding_keywords": [
+      "code",
+      "debug",
+      "fix error",
+      "complete",
+      "write function",
+      "refactor",
+      "explain code",
+      "script",
+      "python",
+      "bug",
+      "function",
+      "class",
+      "compile",
+      "syntax"
+    ],
+    "ide_window_titles": [
+      "vscode",
+      "visual studio code",
+      "cursor",
+      "pycharm",
+      "intellij",
+      "blender",
+      "notepad++",
+      "sublime"
+    ],
+    "backup_keywords": [
+      "second opinion",
+      "backup",
+      "try again",
+      "rethink",
+      "verify",
+      "double check"
+    ]
+  },
+  "ui": {
+    "overlay_radius_px": 34,
+    "accent_amber": "#E8A33D",
+    "accent_leaf": "#7FB069",
+    "always_on_top": true,
+    "position": "top_center"
+  },
+  "hotkey": {
+    "toggle_command": "ctrl+pageup",
+    "stop_escape_count": 2
+  },
+  "agent": {
+    "max_steps": 15,
+    "require_confirmation": true
+  },
+  "system_prompts": {
+    "orchestrator": "You are Ember, a concise local desktop AI assistant running in-process on a Windows PC with an RTX 3050. You help the user with tasks, capture the screen, and use a small set of tools. Keep responses short and use tools when an action is needed. Do not invent facts about the system.",
+    "coder": "You are Ember in Coder mode. Help with programming: read code, debug, write functions, refactor, and run scripts. Prefer writing a script file and executing it over blind UI clicks. Keep prompts and outputs concise.",
+    "backup": "You are Ember in Backup mode, providing a careful second opinion or recovery when the primary model failed verification or the user requested a backup. Be precise and conservative."
+  }
+}

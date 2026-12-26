@@ -1,0 +1,7 @@
+# Place your .gguf model files in this folder.
+# They are gitignored and never committed.
+#
+# Expected (filenames are fuzzy-matched, exact names not required):
+#   - Qwen2.5-7B-Instruct-Q4_K_M.gguf        -> Orchestrator
+#   - Qwen2.5-Coder-7B-Instruct-Q4_K_M.gguf  -> Coder
+#   - Phi-3.5-mini-instruct-Q4_K_M.gguf       -> Backup

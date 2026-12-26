@@ -1,0 +1,33 @@
+# ---------------------------------------------------------------------------
+# Water Flow - core dependencies
+# Install inside a virtualenv on Windows 10/11 (Python 3.11 recommended).
+#
+# IMPORTANT: llama-cpp-python must be installed with a CUDA-enabled wheel
+# (see README.md "1. Install llama-cpp-python with CUDA"). Do NOT just run
+# `pip install llama-cpp-python` alone on the RTX 3050 or it will fall back
+# to slow CPU inference.
+# ---------------------------------------------------------------------------
+
+# GUI (frameless transparent overlay)
+PySide6>=6.6.0
+
+# Local inference runtime (embedded, loads .gguf in-process).
+# Version pinned; install the CUDA build per README.
+llama-cpp-python==0.2.90
+
+# Screen capture + active window title (observe step)
+mss>=9.0.0
+Pillow>=10.0.0
+pygetwindow>=0.0.9
+
+# Synthesized input (type_text / press_key / click)
+pyautogui>=0.9.54
+
+# Windows-native calls (hotkeys, key presses, window control)
+pywin32>=306
+
+# Process / VRAM monitoring + safe unloading
+psutil>=5.9.0
+
+# General numerics used by tooling
+numpy>=1.24.0
