@@ -295,7 +295,15 @@ class AgentLoop:
     def _note_fast_path(self, user_command: str) -> Optional[Dict[str, Any]]:
         cmd = (user_command or "").strip()
         lowered = cmd.lower()
-        for prefix in ("write note:", "write note", "create note:", "create note", "note:"):
+        for prefix in (
+            "write note:",
+            "write note",
+            "create note:",
+            "create note",
+            "note to self:",
+            "note to self",
+            "note:",
+        ):
             if lowered.startswith(prefix):
                 note_text = cmd[len(prefix):].strip(" :")
                 if not note_text:
