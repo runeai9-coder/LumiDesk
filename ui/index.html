@@ -1,0 +1,50 @@
+<!doctype html><meta charset="utf-8"><title>Water Flow</title>
+<style>
+*{box-sizing:border-box}html,body{height:100%;margin:0}
+body{display:flex;flex-direction:column;font:14px "Segoe UI Variable",Inter,"Segoe UI",sans-serif;color:#eee;background:radial-gradient(circle at top,#2a2418,#101210 65%)}
+header,footer{display:flex;gap:8px;align-items:center;padding:12px 16px;background:#ffffff0a}
+#status{flex:1;color:#7FB069}
+button,select,textarea{font:inherit;color:inherit;background:#1d201c;border:1px solid #ffffff22;border-radius:10px;padding:8px 12px}
+#send{background:#E8A33D;color:#161208}button:disabled{opacity:.4}
+main{flex:1;overflow:auto;padding:16px}
+.m{white-space:pre-wrap;max-width:80%;margin:0 0 12px;padding:10px 14px;border-radius:14px;background:#ffffff10;width:fit-content}
+.user{margin-left:auto;background:#E8A33D33}
+#models{font-size:12px;color:#aaa;padding:6px 16px;white-space:pre-wrap;user-select:text}
+textarea{flex:1;resize:none}
+</style>
+<header><b>🍁 Ember</b><span id="status">Idle</span>
+<select id="mode"><option value="orchestrator">General</option><option value="coder">Code</option><option value="backup">Backup</option></select>
+<button id="rescan">Rescan models</button><button id="clear">New chat</button></header>
+<div id="models"></div><main id="log"></main>
+<footer><textarea id="input" rows="2" placeholder="Ask Ember…  (Enter to send, Esc twice to stop)"></textarea><button id="send">Send</button><button id="stop">Stop</button></footer>
+<script>
+const {invoke}=window.__TAURI__.core,{listen}=window.__TAURI__.event,$=id=>document.getElementById(id);
+let history=[],reply=null,text='',busy=false,esc=0;
+function bubble(cls,t){const d=document.createElement('div');d.className='m '+cls;d.textContent=t;$('log').append(d);d.scrollIntoView();return d}
+function setBusy(b){busy=b;$('send').disabled=$('clear').disabled=b}
+async function scan(){const [dir,slots]=await invoke('scan');$('models').textContent='Models folder: '+dir+'\n'+slots.map(([s,f])=>s+': '+(f||'missing')).join('  ·  ')}
+async function send(){
+  const q=$('input').value.trim();if(!q||busy)return;$('input').value='';
+  const cmd=await invoke('parse_command',{text:q});
+  if(cmd){$('mode').value=cmd;bubble('',cmd+' mode selected. It loads with your next message.');return}
+  history.push({role:'user',content:q});bubble('user',q);reply=bubble('','…');text='';setBusy(true);
+  try{await invoke('send',{mode:$('mode').value,messages:history})}catch(e){finish(String(e))}
+}
+function finish(err){
+  if(!busy)return;
+  if(text)history.push({role:'assistant',content:text});else history.pop();
+  reply.textContent=err?(text+'\n⚠ '+err).trim():text||'(stopped)';setBusy(false);
+}
+(async()=>{
+  await listen('token',e=>{text+=e.payload;reply.textContent=text;reply.scrollIntoView(false)});
+  await listen('status',e=>$('status').textContent=e.payload.state);
+  await listen('done',e=>finish(e.payload));
+  scan();
+})();
+$('send').onclick=send;$('stop').onclick=()=>invoke('stop');$('rescan').onclick=scan;
+$('clear').onclick=()=>{history=[];$('log').textContent=''};
+addEventListener('keydown',e=>{
+  if(e.key==='Enter'&&!e.shiftKey&&e.target===$('input')){e.preventDefault();send()}
+  if(e.key==='Escape'){if(Date.now()-esc<800)invoke('stop');esc=Date.now()}
+});
+</script>

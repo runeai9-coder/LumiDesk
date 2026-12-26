@@ -1,0 +1,44 @@
+name: Build Windows
+on:
+  push:
+    branches: [main, rust-tauri]
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    env:
+      CARGO_TARGET_DIR: C:\t   # short path: Vulkan shader builds hit MAX_PATH otherwise
+      LIBCLANG_PATH: C:\Program Files\LLVM\bin
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Core tests
+        run: cargo test -p wf-core
+      - name: Vulkan SDK
+        continue-on-error: true
+        uses: humbletim/install-vulkan-sdk@v1.2
+        with:
+          version: latest
+          cache: true
+      - name: Build (Vulkan, else CPU)
+        shell: pwsh
+        run: |
+          $variant = $null
+          if ($env:VULKAN_SDK) {
+            cargo build --release -p water-flow --features vulkan
+            if ($LASTEXITCODE -eq 0) { $variant = "vulkan" }
+          }
+          if (-not $variant) {
+            Write-Output "::warning::Vulkan build unavailable; building CPU only"
+            cargo build --release -p water-flow
+            if ($LASTEXITCODE -ne 0) { exit 1 }
+            $variant = "cpu"
+          }
+          New-Item -ItemType Directory out | Out-Null
+          Copy-Item C:\t\release\water-flow.exe "out\WaterFlow-$variant.exe"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: WaterFlow-windows-x64
+          path: out/
+          if-no-files-found: error
