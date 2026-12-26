@@ -1,33 +1,21 @@
-# ---------------------------------------------------------------------------
-# Water Flow - core dependencies
-# Install inside a virtualenv on Windows 10/11 (Python 3.11 recommended).
+# Water Flow runtime requirements
+# Target: Windows 10/11, Python 3.11 x64, PySide6, RTX 3050 6 GB.
 #
-# IMPORTANT: llama-cpp-python must be installed with a CUDA-enabled wheel
-# (see README.md "1. Install llama-cpp-python with CUDA"). Do NOT just run
-# `pip install llama-cpp-python` alone on the RTX 3050 or it will fall back
-# to slow CPU inference.
-# ---------------------------------------------------------------------------
+# llama-cpp-python must be installed from a CUDA-enabled wheel for GPU
+# inference. See README.md. A plain CPU wheel will load models but will not
+# use the RTX 3050.
 
-# GUI (frameless transparent overlay)
-PySide6>=6.6.0
-
-# Local inference runtime (embedded, loads .gguf in-process).
-# Version pinned; install the CUDA build per README.
+PySide6>=6.6,<7
 llama-cpp-python==0.2.90
+qtawesome>=1.3.1
 
-# Screen capture + active window title (observe step)
+# Windows automation, screenshots, window inspection, and input tools.
+uiautomation>=2.0.29; sys_platform == "win32"
+pywin32>=306; sys_platform == "win32"
+pyautogui>=0.9.54; sys_platform == "win32"
+pygetwindow>=0.0.9; sys_platform == "win32"
 mss>=9.0.0
 Pillow>=10.0.0
-pygetwindow>=0.0.9
 
-# Synthesized input (type_text / press_key / click)
-pyautogui>=0.9.54
-
-# Windows-native calls (hotkeys, key presses, window control)
-pywin32>=306
-
-# Process / VRAM monitoring + safe unloading
+# Local process/GPU telemetry for the status bar and onboarding checks.
 psutil>=5.9.0
-
-# General numerics used by tooling
-numpy>=1.24.0

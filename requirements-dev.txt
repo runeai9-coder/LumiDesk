@@ -1,0 +1,7 @@
+# Development and CI-only requirements. Do not install these for end users.
+pytest>=8.0,<9
+ruff>=0.6,<1
+# Needed by the headless UI smoke tests (full PySide6 addons are in
+# requirements.txt for end users; Essentials is enough for CI).
+PySide6-Essentials>=6.6,<7
+qtawesome>=1.3.1

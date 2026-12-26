@@ -1,0 +1,222 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://waterflow.local/config.schema.json",
+  "title": "Water Flow user configuration",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "app", "storage", "model_dir", "slots", "inference", "routing"],
+  "properties": {
+    "schema_version": {
+      "type": "integer",
+      "const": 2
+    },
+    "app": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "name": {"type": "string", "minLength": 1},
+        "ai_name": {"type": "string", "minLength": 1},
+        "version": {"type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$"},
+        "first_run_completed": {"type": "boolean"}
+      }
+    },
+    "storage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["root_path_env", "root_path_name", "database_name", "logs_dir_name", "backups_dir_name", "config_name"],
+      "properties": {
+        "root_path_env": {"type": "string", "minLength": 1},
+        "root_path_name": {"type": "string", "minLength": 1},
+        "database_name": {"type": "string", "pattern": "^[^\\\\/]+\\.sqlite3$"},
+        "logs_dir_name": {"type": "string", "minLength": 1},
+        "backups_dir_name": {"type": "string", "minLength": 1},
+        "config_name": {"type": "string", "const": "config.json"}
+      }
+    },
+    "model_dir": {"type": "string", "minLength": 1},
+    "slots": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["orchestrator", "coder", "backup"],
+      "properties": {
+        "orchestrator": {"$ref": "#/$defs/slot"},
+        "coder": {"$ref": "#/$defs/slot"},
+        "backup": {"$ref": "#/$defs/slot"},
+        "vision": {
+          "allOf": [
+            {"$ref": "#/$defs/slot"},
+            {
+              "type": "object",
+              "properties": {
+                "enabled": {"type": "boolean"}
+              }
+            }
+          ]
+        }
+      }
+    },
+    "models": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "minimum_gguf_bytes": {"type": "integer", "minimum": 0},
+        "gguf_magic": {"type": "string", "const": "GGUF"}
+      }
+    },
+    "inference": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["n_ctx", "n_ctx_max", "n_gpu_layers", "fallback_gpu_layers", "n_batch", "n_threads"],
+      "properties": {
+        "n_ctx": {"type": "integer", "minimum": 512, "maximum": 8192},
+        "n_ctx_max": {"type": "integer", "const": 8192},
+        "n_gpu_layers": {"type": "integer", "minimum": -1},
+        "fallback_gpu_layers": {
+          "type": "array",
+          "items": {"type": "integer", "minimum": 0},
+          "uniqueItems": true
+        },
+        "n_batch": {"type": "integer", "minimum": 32, "maximum": 2048},
+        "n_ubatch": {"type": "integer", "minimum": 32, "maximum": 2048},
+        "n_threads": {"type": "integer", "minimum": 1, "maximum": 64},
+        "flash_attn": {"type": "boolean"},
+        "use_mmap": {"type": "boolean"},
+        "use_mlock": {"type": "boolean"},
+        "chat_format": {"type": ["string", "null"]},
+        "prefer_embedded_chat_template": {"type": "boolean"},
+        "temperature": {"type": "number", "minimum": 0, "maximum": 2},
+        "top_p": {"type": "number", "minimum": 0, "maximum": 1},
+        "max_tokens": {"type": "integer", "minimum": 1, "maximum": 8192},
+        "stream_tokens": {"type": "boolean"}
+      }
+    },
+    "routing": {
+      "type": "object",
+      "additionalProperties": true,
+      "properties": {
+        "coder_idle_timeout_sec": {"type": "number", "minimum": 0},
+        "coding_score_threshold": {"type": "integer", "minimum": 0},
+        "ide_window_score": {"type": "integer", "minimum": 0},
+        "coding_keyword_score": {"type": "integer", "minimum": 0},
+        "explicit_overrides": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "array",
+            "items": {"type": "string", "minLength": 1}
+          }
+        },
+        "coding_keywords": {"type": "array", "items": {"type": "string"}},
+        "ide_window_titles": {"type": "array", "items": {"type": "string"}},
+        "backup_keywords": {"type": "array", "items": {"type": "string"}}
+      }
+    },
+    "observer": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {"type": "boolean"},
+        "provider": {"type": "string", "minLength": 1},
+        "max_elements": {"type": "integer", "minimum": 1, "maximum": 500},
+        "include_visible_text": {"type": "boolean"},
+        "max_text_chars": {"type": "integer", "minimum": 0, "maximum": 50000},
+        "ocr_enabled": {"type": "boolean"},
+        "capture_screenshot_for_vision": {"type": "boolean"}
+      }
+    },
+    "agent": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "max_steps": {"type": "integer", "minimum": 1, "maximum": 15},
+        "per_step_timeout_sec": {"type": "number", "exclusiveMinimum": 0},
+        "generation_timeout_sec": {"type": "number", "exclusiveMinimum": 0},
+        "tool_output_max_chars": {"type": "integer", "minimum": 100},
+        "transcript_max_chars": {"type": "integer", "minimum": 1000},
+        "parse_repair_attempts": {"type": "integer", "minimum": 0, "maximum": 2},
+        "backup_on_parse_failure": {"type": "boolean"},
+        "require_confirmation": {"type": "boolean"},
+        "audit_enabled": {"type": "boolean"}
+      }
+    },
+    "safety": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "confirm_risky_actions": {"type": "boolean"},
+        "never_auto_approve": true,
+        "confirmation_timeout_sec": {"type": "integer", "minimum": 0},
+        "denylist_patterns": {
+          "type": "array",
+          "items": {"type": "string", "minLength": 1}
+        }
+      }
+    },
+    "tools": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "blender_path": {"type": "string"},
+        "shell_timeout_sec": {"type": "integer", "minimum": 1},
+        "blender_timeout_sec": {"type": "integer", "minimum": 1}
+      }
+    },
+    "hotkey": {
+      "type": "object",
+      "additionalProperties": true,
+      "properties": {
+        "toggle_command": {"type": "string", "minLength": 1},
+        "command_palette": {"type": "string", "minLength": 1},
+        "emergency_stop": {"type": "string", "minLength": 1},
+        "stop_escape_count": {"type": "integer", "minimum": 1},
+        "stop_escape_window_ms": {"type": "integer", "minimum": 100}
+      }
+    },
+    "ui": {
+      "type": "object",
+      "additionalProperties": true,
+      "properties": {
+        "theme": {"type": "string", "enum": ["dark", "light", "amber"]},
+        "overlay_diameter_px": {"type": "integer", "minimum": 32, "maximum": 128},
+        "overlay_radius_px": {"type": "integer", "minimum": 16, "maximum": 64},
+        "accent_amber": {"type": "string", "pattern": "^#[0-9A-Fa-f]{6}$"},
+        "accent_leaf": {"type": "string", "pattern": "^#[0-9A-Fa-f]{6}$"},
+        "always_on_top": {"type": "boolean"},
+        "position": {"type": "string", "minLength": 1},
+        "animations_enabled": {"type": "boolean"},
+        "remember_window_geometry": {"type": "boolean"}
+      }
+    },
+    "updates": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "start_with_windows": {"type": "boolean"}
+      }
+    },
+    "logging": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "level": {"type": "string", "enum": ["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"]},
+        "max_bytes": {"type": "integer", "minimum": 1024},
+        "backup_count": {"type": "integer", "minimum": 0, "maximum": 50}
+      }
+    },
+    "system_prompts": {
+      "type": "object",
+      "additionalProperties": {"type": "string"}
+    }
+  },
+  "$defs": {
+    "slot": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["path", "auto_detected"],
+      "properties": {
+        "path": {"type": "string"},
+        "auto_detected": {"type": "boolean"},
+        "enabled": {"type": "boolean"}
+      }
+    }
+  }
+}
