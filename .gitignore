@@ -1,7 +1,7 @@
 # ---- Model weights (NEVER commit .gguf files) ----
-models/*.gguf
-models/**/*.gguf
 *.gguf
+models/*
+!models/.gitkeep
 
 # ---- Python ----
 __pycache__/
@@ -12,6 +12,8 @@ __pycache__/
 .ruff_cache/
 .mypy_cache/
 .tox/
+.coverage
+htmlcov/
 
 # ---- Virtual environments ----
 .venv/
@@ -19,8 +21,9 @@ venv/
 env/
 ENV/
 
-# ---- Secrets / env ----
+# ---- Secrets / local environment ----
 .env
+!.env.example
 *.env
 .env.*
 
@@ -34,23 +37,29 @@ Desktop.ini
 .vscode/
 .idea/
 
-# ---- Logs ----
+# ---- Logs and crash reports ----
 *.log
 logs/
+crash_reports/
 
-# ---- Build / dist artifacts ----
+# ---- Build / distribution artifacts ----
+# A checked-in PyInstaller spec under packaging/ is intentionally tracked.
 build/
 dist/
-*.spec
-__pyinstaller/
+__pypackages__/
+.pyinstaller/
 
-# ---- Local runtime state (persisted at runtime, not source) ----
+# ---- Local runtime state ----
 *.db
+*.db-journal
+*.db-wal
+*.db-shm
 *.sqlite
 *.sqlite3
 runtime_state.json
 state.json
-
-# ---- Ember runtime artifacts ----
 notes/
 screenshots/
+backups/
+tmp/
+temp/
