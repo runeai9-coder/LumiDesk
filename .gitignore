@@ -63,3 +63,6 @@ screenshots/
 backups/
 tmp/
 temp/
+
+# Rust
+/target/
