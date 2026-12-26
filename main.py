@@ -1,265 +1,391 @@
-"""
-main.py
-=======
-Water Flow 🍁 entry point.
+"""\
+main.py — Water Flow 🍁 entry point (v0.2).
 
-Wires together:
-  * core.ModelManager   (scan / load / switch / VRAM cleanup / OOM fallback)
-  * core.Router         (orchestrator / coder / backup routing)
-  * core.AgentLoop      (observe -> plan -> act, max 15 steps)
-  * core.ToolBox        (Windows actions + safety gate)
-  * ui.overlay          (circular overlay, command bubble, sticky notes, models panel)
+Boot sequence:
 
-Plus: system tray, global hotkey (Ctrl+PageUp), and threaded workers so the
-heavy model loads / inference never block the UI thread.
+1. Per-Monitor DPI awareness (before any window exists).
+2. User config + storage under ``%APPDATA%/WaterFlow`` (factory defaults
+   copied from the repo ``config.json`` on first run).
+3. ``ModelManager`` + ``Router``; the ``MainWindow`` builds its own
+   agent/tools/observer wiring on top of them.
+4. Desktop orb + command bubble, system tray, and a global hotkey thread
+   using ``RegisterHotKey`` (default **Ctrl+Alt+Space**) — no low-level
+   keyboard hook.  Registration failure shows a toast instead of failing
+   silently.
+5. Orchestrator auto-loads in a worker thread.  Closing the main window
+   hides it to the tray; quit from the tray menu or the orb menu.
 
-Windows-only app. Run with:  python main.py
+The model always runs in a spawned ``model_host`` worker process owned by
+``ModelManager`` — never in this GUI process (unless the explicit
+``WATERFLOW_ALLOW_INPROCESS_MODEL=1`` opt-in is set).
+
+Windows 10/11 · Python 3.11 · PySide6.  Run with:  python main.py
 """
 
 from __future__ import annotations
 
+import argparse
+import ctypes
 import sys
-import threading
-from typing import List, Optional
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Dict, Optional, Tuple
 
-from PySide6.QtCore import QObject, QThread, Qt, Signal
-from PySide6.QtGui import QColor, QFont, QIcon, QPainter, QPixmap
-from PySide6.QtWidgets import (
-    QApplication, QMessageBox, QSystemTrayIcon, QMenu,
-)
+from PySide6.QtCore import QObject, QSettings, QThread, QTimer, Signal
+from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
 
-from core.agent_loop import AgentLoop
+from core.logger import configure_logging, get_logger
 from core.model_manager import ModelManager
+from core.observer import set_per_monitor_dpi_awareness
 from core.router import Router
-from core.tools import ToolBox
-from ui.overlay import (
-    CircularOverlay, CommandBubble, ModelsPanel, StickyNote, copy_model_files,
-)
+from core.storage import Storage, StoragePaths, ensure_user_config, install_crash_hook
+from ui.main_window import MainWindow
+from ui.overlay import CircularOverlay, CommandBubble, show_toast
+from ui.theme import build_stylesheet, make_ember_icon
+from ui.workers import FunctionWorker
+from version import APP_NAME, __version__
 
-
-# --------------------------------------------------------------------------- #
-# Bridges: let worker threads talk to the UI thread safely
-# --------------------------------------------------------------------------- #
-class ModelBridge(QObject):
-    model_state = Signal(object, dict)
-    agent_state = Signal(str)
-    log = Signal(str)
-
-
-class ConfirmBridge(QObject):
-    request = Signal(str)
-
-    def __init__(self) -> None:
-        super().__init__()
-        self._event = threading.Event()
-        self._result = False
-
-    def ask(self, text: str) -> bool:
-        self._event.clear()
-        self._result = False
-        self.request.emit(text)
-        self._event.wait(120)
-        return self._result
-
-    def _on_request(self, text: str) -> None:
-        box = QMessageBox(
-            QMessageBox.Icon.Question, "Ember safety check", text,
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-        )
-        self._result = box.exec() == QMessageBox.StandardButton.Yes
-        self._event.set()
-
-
-class NoteBridge(QObject):
-    create = Signal(str)
-
+logger = get_logger("main")
+_IS_WINDOWS = sys.platform == "win32"
 
 # --------------------------------------------------------------------------- #
-# Worker: run a callable in a background thread, emit its result
+# Global hotkey via RegisterHotKey (no WH_KEYBOARD_LL hook)
 # --------------------------------------------------------------------------- #
-class Worker(QThread):
-    task_done = Signal(object)
 
-    def __init__(self, target, *args, **kwargs) -> None:
-        super().__init__()
-        self._target = target
-        self._args = args
-        self._kwargs = kwargs
+MOD_ALT = 0x0001
+MOD_CONTROL = 0x0002
+MOD_SHIFT = 0x0004
+MOD_WIN = 0x0008
+MOD_NOREPEAT = 0x4000
+WM_HOTKEY = 0x0312
+WM_QUIT = 0x0012
 
-    def run(self) -> None:  # noqa: D401
-        try:
-            result = self._target(*self._args, **self._kwargs)
-        except Exception as exc:  # noqa: BLE001
-            result = {"ok": False, "error": str(exc)}
-        self.task_done.emit(result)
+_KEY_NAMES: Dict[str, int] = {
+    "space": 0x20,
+    "tab": 0x09,
+    "esc": 0x1B,
+    "escape": 0x1B,
+    "enter": 0x0D,
+    "return": 0x0D,
+    "backspace": 0x08,
+    "delete": 0x2E,
+    "home": 0x24,
+    "end": 0x23,
+    "pageup": 0x21,
+    "pgup": 0x21,
+    "pagedown": 0x22,
+    "pgdn": 0x22,
+    "up": 0x26,
+    "down": 0x28,
+    "left": 0x25,
+    "right": 0x27,
+    "caps": 0x14,
+    "capslock": 0x14,
+    "insert": 0x2D,
+}
+for _i in range(1, 25):
+    _KEY_NAMES[f"f{_i}"] = 0x70 + (_i - 1)
 
 
-# --------------------------------------------------------------------------- #
-# Global hotkey (Ctrl+PageUp) via low-level keyboard hook (Windows)
-# --------------------------------------------------------------------------- #
-try:
-    import ctypes
-    from ctypes import wintypes
-    _HAS_WIN = hasattr(ctypes, "windll")
-except Exception:  # noqa: BLE001
-    _HAS_WIN = False
+def parse_hotkey(spec: str) -> Tuple[int, int]:
+    """Parse ``\"ctrl+alt+space\"`` into ``(modifiers, virtual_key)``."""
+    tokens = [t.strip().lower() for t in str(spec or "").split("+") if t.strip()]
+    if not tokens:
+        raise ValueError("Empty hotkey specification.")
+    modifiers = MOD_NOREPEAT
+    virtual_key: Optional[int] = None
+    for token in tokens:
+        if token in ("ctrl", "control"):
+            modifiers |= MOD_CONTROL
+        elif token == "alt":
+            modifiers |= MOD_ALT
+        elif token == "shift":
+            modifiers |= MOD_SHIFT
+        elif token in ("win", "windows", "meta"):
+            modifiers |= MOD_WIN
+        elif len(token) == 1 and token.isalnum():
+            virtual_key = ord(token.upper())
+        elif token in _KEY_NAMES:
+            virtual_key = _KEY_NAMES[token]
+        else:
+            raise ValueError(f"Unknown hotkey key: {token!r}")
+    if virtual_key is None:
+        raise ValueError(f"Hotkey {spec!r} has no main key.")
+    return modifiers, virtual_key
 
-WM_KEYDOWN = 0x0100
-WM_KEYUP = 0x0101
-VK_PRIOR = 0x21
-VK_CONTROL = 0x11
+
+class HotkeyThread(QThread):
+    """Dedicated message-loop thread owning the RegisterHotKey bindings."""
+
+    pressed = Signal(int)
+    registration_failed = Signal(str)
+
+    def __init__(
+        self,
+        bindings: Dict[int, Tuple[int, int]],
+        parent: Optional[QObject] = None,
+    ) -> None:
+        super().__init__(parent)
+        self._bindings = dict(bindings)
+        self._thread_id = 0
+
+    def run(self) -> None:  # noqa: D401 - QThread entry point
+        if not _IS_WINDOWS:
+            self.registration_failed.emit("Global hotkeys are only available on Windows.")
+            return
+        user32 = ctypes.windll.user32  # type: ignore[attr-defined]
+        kernel32 = ctypes.windll.kernel32  # type: ignore[attr-defined]
+        self._thread_id = int(kernel32.GetCurrentThreadId())
+        failures = []
+        registered = []
+        for hotkey_id, (modifiers, vk) in sorted(self._bindings.items()):
+            ok = user32.RegisterHotKey(None, ctypes.c_int(hotkey_id), ctypes.c_uint(modifiers), ctypes.c_uint(vk))
+            if ok:
+                registered.append(hotkey_id)
+            else:
+                failures.append(hotkey_id)
+        if failures:
+            self.registration_failed.emit(
+                "Hotkey already registered by another application (id(s): "
+                + ", ".join(str(x) for x in failures)
+                + "). Ember will keep running; use the tray/orb instead."
+            )
+        if not registered:
+            return
+        class _Msg(ctypes.Structure):
+            _fields_ = [
+                ("hwnd", ctypes.c_void_p),
+                ("message", ctypes.c_uint),
+                ("wParam", ctypes.c_size_t),
+                ("lParam", ctypes.c_size_t),
+                ("time", ctypes.c_uint),
+                ("pt_x", ctypes.c_long),
+                ("pt_y", ctypes.c_long),
+            ]
+
+        msg = _Msg()
+        while user32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
+            if msg.message == WM_HOTKEY:
+                self.pressed.emit(int(msg.wParam))
+            user32.TranslateMessage(ctypes.byref(msg))
+            user32.DispatchMessageW(ctypes.byref(msg))
+        for hotkey_id in registered:
+            user32.UnregisterHotKey(None, ctypes.c_int(hotkey_id))
+
+    def stop(self) -> None:
+        if _IS_WINDOWS and self._thread_id:
+            try:
+                ctypes.windll.user32.PostThreadMessageW(  # type: ignore[attr-defined]
+                    ctypes.c_uint(self._thread_id), ctypes.c_uint(WM_QUIT), ctypes.c_size_t(0), ctypes.c_size_t(0)
+                )
+            except Exception:  # noqa: BLE001
+                pass
 
 
-class GlobalHotkey(QObject):
-    toggled = Signal()
+class HotkeyManager(QObject):
+    """Owns the hotkey thread; ids 1 = toggle orb command, 2 = palette."""
+
+    toggle_pressed = Signal()
+    palette_pressed = Signal()
+    registration_failed = Signal(str)
+
+    ID_TOGGLE = 1
+    ID_PALETTE = 2
 
     def __init__(self, parent: Optional[QObject] = None) -> None:
         super().__init__(parent)
-        self._hook = None
-        self._ctrl = False
-        self._prior_down = False
-        self._thread: Optional[threading.Thread] = None
+        self._thread: Optional[HotkeyThread] = None
 
-    def start(self) -> None:
-        if not _HAS_WIN:
-            return
-        HOOKPROC = ctypes.WINFUNCTYPE(  # type: ignore[attr-defined]
-            ctypes.c_ssize_t, ctypes.c_int, wintypes.WPARAM, wintypes.LPARAM
-        )
-
-        def proc(n_code, w_param, l_param):  # noqa: ANN001
+    def start(self, toggle_spec: str, palette_spec: str) -> None:
+        bindings: Dict[int, Tuple[int, int]] = {}
+        for hotkey_id, spec in ((self.ID_TOGGLE, toggle_spec), (self.ID_PALETTE, palette_spec)):
             try:
-                if n_code >= 0:
-                    vk = ctypes.cast(l_param, ctypes.POINTER(wintypes.DWORD))[0]  # type: ignore[arg-type]
-                    if w_param == WM_KEYDOWN:
-                        if vk == VK_CONTROL:
-                            self._ctrl = True
-                        elif vk == VK_PRIOR and self._ctrl and not self._prior_down:
-                            self._prior_down = True
-                            self.toggled.emit()
-                    elif w_param == WM_KEYUP:
-                        if vk == VK_CONTROL:
-                            self._ctrl = False
-                        elif vk == VK_PRIOR:
-                            self._prior_down = False
+                bindings[hotkey_id] = parse_hotkey(spec)
+            except ValueError as exc:
+                self.registration_failed.emit(f"Invalid hotkey {spec!r}: {exc}")
+        if not bindings:
+            return
+        self.stop()
+        thread = HotkeyThread(bindings, parent=self)
+        self._thread = thread
+        thread.pressed.connect(self._on_pressed)
+        thread.registration_failed.connect(self.registration_failed.emit)
+        thread.finished.connect(thread.deleteLater)
+        thread.start()
+
+    def reconfigure(self, toggle_spec: str, palette_spec: str) -> None:
+        logger.info("Re-registering hotkeys: toggle=%s palette=%s", toggle_spec, palette_spec)
+        self.start(toggle_spec, palette_spec)
+
+    def _on_pressed(self, hotkey_id: int) -> None:
+        if hotkey_id == self.ID_TOGGLE:
+            self.toggle_pressed.emit()
+        elif hotkey_id == self.ID_PALETTE:
+            self.palette_pressed.emit()
+
+    def stop(self) -> None:
+        thread = self._thread
+        self._thread = None
+        if thread is not None:
+            try:
+                thread.pressed.disconnect()
+                thread.registration_failed.disconnect()
             except Exception:  # noqa: BLE001
                 pass
-            return ctypes.windll.user32.CallNextHookEx(0, n_code, w_param, l_param)  # type: ignore[attr-defined]
-
-        self._proc = HOOKPROC(proc)
-        self._thread = threading.Thread(target=self._run, daemon=True)
-        self._thread.start()
-
-    def _run(self) -> None:
-        user32 = ctypes.windll.user32  # type: ignore[attr-defined]
-        self._hook = user32.SetWindowsHookExW(13, self._proc, None, 0)
-        msg = wintypes.MSG()
-        while user32.GetMessageW(ctypes.byref(msg), 0, 0, 0) > 0:
-            user32.TranslateMessage(ctypes.byref(msg))
-            user32.DispatchMessageW(ctypes.byref(msg))
-        if self._hook:
-            user32.UnhookWindowsHookEx(self._hook)
+            thread.stop()
+            thread.wait(2000)
 
 
 # --------------------------------------------------------------------------- #
-# App icon
+# Start-with-Windows (HKCU Run key)
 # --------------------------------------------------------------------------- #
-def make_icon() -> QIcon:
-    pm = QPixmap(32, 32)
-    pm.fill(Qt.transparent)
-    p = QPainter(pm)
-    p.setRenderHint(QPainter.Antialiasing)
-    p.setBrush(QColor("#E8A33D"))
-    p.setPen(Qt.NoPen)
-    p.drawEllipse(2, 2, 28, 28)
-    p.setPen(QColor("#1c140a"))
-    p.setFont(QFont("Segoe UI", 14, QFont.Bold))
-    p.drawText(pm.rect(), Qt.AlignCenter, "🍁")
-    p.end()
-    return QIcon(pm)
+
+_RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
+_RUN_VALUE = "Water Flow"
+
+
+def _startup_command() -> str:
+    if getattr(sys, "frozen", False):
+        return f'"{sys.executable}"'
+    python = Path(sys.executable)
+    pythonw = python.with_name("pythonw.exe")
+    exe = pythonw if pythonw.exists() else python
+    main_py = Path(__file__).resolve().parent / "main.py"
+    return f'"{exe}" "{main_py}"'
+
+
+def apply_startup_setting(enabled: bool) -> bool:
+    """Add/remove the HKCU Run entry.  Returns True on success (or non-Windows no-op)."""
+    if not _IS_WINDOWS:
+        logger.info("Start-with-Windows setting ignored on this platform.")
+        return False
+    try:
+        import winreg
+
+        key = winreg.OpenKey(winreg.HKEY_CURRENT_USER, _RUN_KEY, 0, winreg.KEY_SET_VALUE)
+        try:
+            if enabled:
+                winreg.SetValueEx(key, _RUN_VALUE, 0, winreg.REG_SZ, _startup_command())
+            else:
+                try:
+                    winreg.DeleteValue(key, _RUN_VALUE)
+                except FileNotFoundError:
+                    pass
+        finally:
+            winreg.CloseKey(key)
+        logger.info("Start-with-Windows %s", "enabled" if enabled else "disabled")
+        return True
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("Could not update startup registration: %s", exc)
+        return False
 
 
 # --------------------------------------------------------------------------- #
-# Main
+# Hide-main-window-to-tray filter
 # --------------------------------------------------------------------------- #
-def main() -> None:
+
+
+class _HideOnCloseFilter(QObject):
+    def __init__(self, window: MainWindow, state: SimpleNamespace, parent: Optional[QObject] = None) -> None:
+        super().__init__(parent)
+        self._window = window
+        self._state = state
+
+    def eventFilter(self, watched, event) -> bool:  # noqa: N802
+        from PySide6.QtCore import QEvent
+
+        if watched is self._window and event.type() == QEvent.Close and not self._state.quitting:
+            config = getattr(self._window, "config", {}) or {}
+            if bool((config.get("ui") or {}).get("remember_window_geometry", True)):
+                try:
+                    QSettings("WaterFlow", "WaterFlow").setValue(
+                        "main_window_geometry", self._window.saveGeometry()
+                    )
+                except Exception:  # noqa: BLE001
+                    pass
+            self._window.hide()
+            show_toast("Water Flow keeps running in the tray. Right-click the tray icon to quit.", "info")
+            return True
+        return super().eventFilter(watched, event)
+
+
+# --------------------------------------------------------------------------- #
+# App assembly
+# --------------------------------------------------------------------------- #
+
+
+def _rescan_async(window: MainWindow, manager: ModelManager) -> None:
+    worker = FunctionWorker(lambda: manager.scan(), parent=window)
+
+    def done(result: object) -> None:
+        status = result if isinstance(result, dict) else None
+        window.models_page.refresh(status)
+        window.refresh_status()
+
+    worker.result_ready.connect(done)
+    worker.failed.connect(lambda msg: show_toast(f"Rescan failed: {msg}", "error"))
+    worker.finished.connect(worker.deleteLater)
+    worker.start()
+
+
+def main(argv: Optional[list] = None) -> int:
+    parser = argparse.ArgumentParser(prog="water-flow", description="Water Flow — Ember desktop assistant")
+    parser.add_argument("--skip-onboarding", action="store_true", help="Do not show first-run setup")
+    parser.add_argument("--version", action="version", version=f"{APP_NAME} {__version__}")
+    args = parser.parse_args(argv)
+
+    # Per-Monitor DPI awareness must be set before QApplication/window creation.
+    try:
+        set_per_monitor_dpi_awareness()
+    except Exception as exc:  # noqa: BLE001
+        print(f"[waterflow] DPI awareness failed: {exc}", file=sys.stderr)
+
     app = QApplication(sys.argv)
     app.setQuitOnLastWindowClosed(False)
-    app.setApplicationName("Water Flow")
+    app.setApplicationName(APP_NAME)
+    app.setOrganizationName("WaterFlow")
+    app.setApplicationVersion(__version__)
 
-    # ---- core ----
-    manager = ModelManager(config_path="config.json")
-    router = Router(manager, manager.config)
-    tools = ToolBox(
-        confirm=None,  # set below after bridges exist
-        on_create_note=None,  # set below
+    paths = StoragePaths.from_config().ensure()
+    loaded = ensure_user_config(paths)
+    config: dict = loaded.config
+    for warning in loaded.warnings:
+        print(f"[waterflow] config: {warning}", file=sys.stderr)
+    logging_cfg = config.get("logging") or {}
+    configure_logging(
+        paths,
+        level=str(logging_cfg.get("level") or "INFO"),
+        max_bytes=int(logging_cfg.get("max_bytes") or 5 * 1024 * 1024),
+        backup_count=int(logging_cfg.get("backup_count") or 5),
     )
-    agent_loop = None  # created after bridges (needs callbacks)
+    install_crash_hook(paths)
+    app.setStyleSheet(build_stylesheet(str((config.get("ui") or {}).get("theme") or "dark")))
 
-    # ---- bridges ----
-    model_bridge = ModelBridge()
-    confirm_bridge = ConfirmBridge()
-    note_bridge = NoteBridge()
+    storage = Storage(paths)
+    manager = ModelManager(config_path=str(paths.config_path), config=config)
+    manager.scan()  # header-only scan so slot paths exist for the first paint
+    router = Router(manager, manager.config)
 
-    tools.confirm = confirm_bridge.ask
-    tools.on_create_note = lambda text: note_bridge.create.emit(text)
-    # Show the confirmation dialog on the UI thread (ask() is called from a
-    # worker thread and blocks on the event until the user answers).
-    confirm_bridge.request.connect(confirm_bridge._on_request)
+    state = SimpleNamespace(quitting=False)
+    window = MainWindow(
+        manager,
+        router,
+        storage,
+        paths,
+        config,
+        show_onboarding=not args.skip_onboarding,
+    )
+    window.setWindowTitle(f"{APP_NAME} 🍁")
+    hide_filter = _HideOnCloseFilter(window, state, parent=window)
+    window.installEventFilter(hide_filter)
 
-    # ---- UI ----
-    cfg_ui = manager.config.get("ui", {})
-    radius = int(cfg_ui.get("overlay_radius_px", 34))
+    ui_cfg = config.get("ui") or {}
+    radius = int(ui_cfg.get("overlay_radius_px") or 32)
     overlay = CircularOverlay(radius=radius)
     bubble = CommandBubble()
-    models_panel = ModelsPanel(manager)
-    tray = QSystemTrayIcon(make_icon(), app)
-    tray.setToolTip("Water Flow — Ember")
 
-    agent_loop = AgentLoop(
-        manager, router, tools, manager.config,
-        on_step=lambda info: model_bridge.log.emit(
-            f"[step {info.get('step')}] {info.get('tool', info.get('slot', ''))}"
-        ),
-        on_state=lambda s: model_bridge.agent_state.emit(s),
-    )
-
-    # ---- model callbacks -> UI ----
-    manager.on_state_change = lambda s, st: model_bridge.model_state.emit(s, st)
-    manager.on_log = lambda m: model_bridge.log.emit(m)
-
-    ACTIVE_WORKERS: List[Worker] = []
-
-    def spawn(target, *args, **kwargs) -> Worker:
-        w = Worker(target, *args, **kwargs)
-        ACTIVE_WORKERS.append(w)
-        w.task_done.connect(lambda *_: ACTIVE_WORKERS.remove(w) if w in ACTIVE_WORKERS else None)
-        w.start()
-        return w
-
-    # ---- state routing ----
-    def on_model_state(state, status: dict) -> None:
-        name = state.value if hasattr(state, "value") else str(state)
-        overlay.set_state(name, status)
-        models_panel.refresh()
-
-    def on_agent_state(label: str) -> None:
-        overlay.set_agent_state(label)
-
-    model_bridge.model_state.connect(on_model_state)
-    model_bridge.agent_state.connect(on_agent_state)
-    model_bridge.log.connect(lambda m: print(f"[ember] {m}"))
-
-    def on_create_note(text: str) -> None:
-        note = StickyNote(text)
-        note.show()
-        note.raise_()
-
-    note_bridge.create.connect(on_create_note)
-
-    # ---- command bubble ----
+    # ---- bubble <-> main window --------------------------------------- #
     def toggle_command() -> None:
-        # Re-show the circle first if Esc x2 hid it.
         if not overlay.isVisible():
             overlay.show()
             overlay.raise_()
@@ -271,98 +397,146 @@ def main() -> None:
             bubble.raise_()
             bubble.activateWindow()
 
-    def stop_everything() -> None:
-        if agent_loop is not None:
-            agent_loop.request_stop()
-        bubble.hide()
-        overlay.hide()
+    def submit_from_bubble(text: str) -> None:
+        bubble.set_reply("Working…")
+        bubble.set_task_active(True)
+        window.submit_command(text)
 
-    bubble.on_stop = stop_everything  # type: ignore[attr-defined]
-
-    def on_submit(text: str) -> None:
-        bubble.set_reply("Thinking…")
-        ctx = {"window_title": tools.get_active_window_title().get("output", "")}
-        spawn(agent_loop.run, text, ctx).task_done.connect(
-            lambda r: _on_agent_done(r)
+    bubble.submitted.connect(submit_from_bubble)
+    bubble.stop_requested.connect(window.stop_task)
+    window.agent_finished.connect(
+        lambda result: bubble.set_reply(
+            str((result or {}).get("reply") or "Ember finished with no reply.")
         )
+    )
+    window.task_state_changed.connect(lambda busy: bubble.set_task_active(bool(busy)))
 
-    def _on_agent_done(r: dict) -> None:
-        reply = r.get("reply", "(no reply)")
-        bubble.set_reply(reply)
-        overlay.set_agent_state("IDLE")
-        print(f"[ember] reply ({r.get('slot')}, {r.get('steps')} steps): {reply[:200]}")
+    # ---- orb ------------------------------------------------------------ #
+    def show_main() -> None:
+        window.show()
+        window.raise_()
+        window.activateWindow()
 
-    bubble.submitted.connect(on_submit)
     overlay.command_toggled.connect(toggle_command)
-    overlay.stop_requested.connect(stop_everything)
+    overlay.open_main_requested.connect(show_main)
+    overlay.models_requested.connect(lambda: (window.show_page("models"), show_main()))
+    overlay.rescan_requested.connect(lambda: _rescan_async(window, manager))
+    overlay.stop_requested.connect(window.stop_task)
     overlay.quit_requested.connect(app.quit)
 
-    # ---- drag-drop .gguf onto overlay ----
-    def on_files_dropped(paths: List[str]) -> None:
-        results = copy_model_files(
-            paths, manager.config.get("model_dir", "models")
-        )
-        for name, ok, msg in results:
-            print(f"[drop] {name}: {'OK' if ok else 'skip'} ({msg})")
-        on_rescan()
-        # Open/update the Models panel so the new assignment is visible.
-        models_panel.refresh()
-        models_panel.show()
-        models_panel.raise_()
+    def on_files_dropped(paths_list) -> None:
+        show_toast("Model import finished — rescanning.", "success")
+        _rescan_async(window, manager)
 
     overlay.files_dropped.connect(on_files_dropped)
 
-    # ---- models panel ----
-    def on_rescan() -> None:
-        manager.scan()
-        if manager.slot_paths.get("orchestrator") and manager.current_slot is None:
-            spawn(manager.load_slot, "orchestrator", "rescan")
-        else:
-            models_panel.refresh()
-
-    def on_assign(slot: str, path: str) -> None:
-        manager.assign_slot(slot, path)
-        if slot == "orchestrator" and manager.current_slot is None:
-            spawn(manager.load_slot, "orchestrator", "manual-assign")
-        models_panel.refresh()
-
-    models_panel.rescan_requested.connect(on_rescan)
-    models_panel.assign_requested.connect(on_assign)
-    overlay.models_requested.connect(
-        lambda: (models_panel.refresh(), models_panel.show(), models_panel.raise_())
-    )
-    overlay.rescan_requested.connect(on_rescan)
-
-    # ---- tray ----
+    # ---- tray ------------------------------------------------------------ #
+    tray = QSystemTrayIcon(make_ember_icon(64), app)
+    tray.setToolTip(f"{APP_NAME} 🍁 — Ember")
     menu = QMenu()
-    act_toggle = menu.addAction("Toggle Ember (Ctrl+PageUp)")
+    hotkey_cfg = config.get("hotkey") or {}
+    toggle_spec = str(hotkey_cfg.get("toggle_command") or "ctrl+alt+space")
+    palette_spec = str(hotkey_cfg.get("command_palette") or "ctrl+k")
+    act_open = menu.addAction(f"Open {APP_NAME}")
+    act_toggle = menu.addAction(f"Toggle Ember ({toggle_spec.upper()})")
     act_models = menu.addAction("Models…")
     act_rescan = menu.addAction("Rescan models")
+    act_stop = menu.addAction("Stop Ember")
     menu.addSeparator()
     act_quit = menu.addAction("Quit")
+    act_open.triggered.connect(show_main)
     act_toggle.triggered.connect(toggle_command)
-    act_models.triggered.connect(lambda: (models_panel.refresh(), models_panel.show(), models_panel.raise_()))
-    act_rescan.triggered.connect(on_rescan)
+    act_models.triggered.connect(lambda: (window.show_page("models"), show_main()))
+    act_rescan.triggered.connect(lambda: _rescan_async(window, manager))
+    act_stop.triggered.connect(window.stop_task)
     act_quit.triggered.connect(app.quit)
     tray.setContextMenu(menu)
-    tray.activated.connect(lambda reason: toggle_command() if reason == QSystemTrayIcon.Trigger else None)
+    tray.activated.connect(
+        lambda reason: toggle_command() if reason == QSystemTrayIcon.Trigger else None
+    )
     tray.show()
 
-    # ---- global hotkey ----
-    hotkey = GlobalHotkey()
-    hotkey.toggled.connect(toggle_command)
-    hotkey.start()
+    # ---- hotkeys --------------------------------------------------------- #
+    hotkeys = HotkeyManager(app)
 
-    # ---- startup: scan + load orchestrator (in worker) ----
-    overlay.set_state("LOADING")
-    spawn(manager.startup).task_done.connect(
-        lambda r: models_panel.refresh()
+    def on_hotkey_failed(message: str) -> None:
+        logger.warning(message)
+        show_toast(message, "warning")
+
+    hotkeys.registration_failed.connect(on_hotkey_failed)
+    hotkeys.toggle_pressed.connect(toggle_command)
+    hotkeys.palette_pressed.connect(lambda: (show_main(), window.open_command_palette()))
+    hotkeys.start(toggle_spec, palette_spec)
+
+    def on_hotkeys_changed(new_toggle: str, new_palette: str) -> None:
+        act_toggle.setText(f"Toggle Ember ({new_toggle.upper()})")
+        hotkeys.reconfigure(new_toggle, new_palette)
+
+    window.hotkey_changed.connect(on_hotkeys_changed)
+    window.startup_changed.connect(
+        lambda enabled: (
+            apply_startup_setting(bool(enabled))
+            or show_toast("Could not update the Windows startup entry (see log).", "warning")
+        )
     )
+    window.theme_changed.connect(lambda theme: app.setStyleSheet(build_stylesheet(theme)))
+    if bool((config.get("updates") or {}).get("start_with_windows")):
+        apply_startup_setting(True)
+
+    # ---- periodic orb/tray sync ------------------------------------------ #
+    def sync_orb() -> None:
+        try:
+            status = manager.get_status()
+        except Exception:  # noqa: BLE001
+            status = {}
+        overlay.set_state(str(status.get("state") or "IDLE"), status)
+        overlay.set_task_active(bool(status.get("task_running")) or window.agent_busy)
+        slot = status.get("current_slot")
+        tray.setToolTip(f"{APP_NAME} 🍁 — {str(slot).upper() if slot else 'no model loaded'}")
+
+    sync_timer = QTimer(app)
+    sync_timer.timeout.connect(sync_orb)
+    sync_timer.start(700)
+    sync_orb()
+
+    # ---- startup model load (worker thread; UI never blocks) ------------- #
+    overlay.set_state("LOADING")
+    loader = FunctionWorker(manager.startup, parent=app)
+
+    def on_startup_done(_result: object) -> None:
+        window.models_page.refresh()
+        window.refresh_status()
+        sync_orb()
+
+    loader.result_ready.connect(on_startup_done)
+    loader.failed.connect(lambda msg: show_toast(f"Startup load failed: {msg}", "error"))
+    loader.finished.connect(loader.deleteLater)
+    loader.start()
+
+    def on_quit() -> None:
+        state.quitting = True
+        hotkeys.stop()
+        try:
+            router.shutdown()
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            manager.shutdown()
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            storage.close()
+        except Exception:  # noqa: BLE001
+            pass
+
+    app.aboutToQuit.connect(on_quit)
 
     overlay.show()
-    sys.exit(app.exec())
-
+    if not bool((config.get("app") or {}).get("first_run_completed")):
+        show_main()
+    logger.info("Water Flow %s started (AppData: %s)", __version__, paths.root)
+    return app.exec()
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

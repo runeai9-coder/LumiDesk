@@ -27,14 +27,14 @@ from __future__ import annotations
 import os
 import random
 import threading
-from typing import Any, Callable, Dict, List, Optional
+from typing import Callable, Dict, List, Optional
 
 from PySide6.QtCore import (
     QEasingCurve, QObject, Property, QPropertyAnimation, QRect, QThread, QTimer,
     Qt, QUrl, Signal,
 )
 from PySide6.QtGui import (
-    QColor, QDesktopServices, QDragEnterEvent, QDropEvent, QFont, QMouseEvent,
+    QColor, QDesktopServices, QDragEnterEvent, QDropEvent, QMouseEvent,
     QPainter, QPen, QRadialGradient, QRegion,
 )
 from PySide6.QtWidgets import (
@@ -46,13 +46,13 @@ try:
     from ..core.storage import import_model_files
     from .theme import (
         AMBER, LEAF, VIOLET, add_shadow, animate_fade, app_font, app_icon,
-        apply_theme, build_stylesheet, make_ember_icon, role_color, state_color,
+        apply_theme, build_stylesheet, role_color, state_color,
     )
 except ImportError:  # pragma: no cover - package-relative fallback
     from core.storage import import_model_files  # type: ignore
     from ui.theme import (  # type: ignore
         AMBER, LEAF, VIOLET, add_shadow, animate_fade, app_font, app_icon,
-        apply_theme, build_stylesheet, make_ember_icon, role_color, state_color,
+        apply_theme, build_stylesheet, role_color, state_color,
     )
 
 

@@ -230,6 +230,7 @@ class MainWindow(QMainWindow):
     startup_changed = Signal(bool)
     theme_changed = Signal(str)
     task_state_changed = Signal(bool)
+    agent_finished = Signal(dict)
 
     def __init__(
         self,
@@ -678,6 +679,7 @@ class MainWindow(QMainWindow):
 
     def _finish_agent_ui(self, result: Optional[Dict], error_text: str = "") -> None:
         result = result or {}
+        self.agent_finished.emit(dict(result))
         reply = str(result.get("reply") or error_text or "Ember finished with no reply.")
         self.home_page.finish_assistant(reply)
         self.home_page.set_busy(False)

@@ -1,0 +1,35 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "water-flow"
+version = "0.2.0"
+description = "Water Flow — local Windows desktop AI assistant (Ember)"
+requires-python = ">=3.11"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+filterwarnings = [
+    "ignore::DeprecationWarning",
+]
+
+[tool.ruff]
+target-version = "py311"
+line-length = 120
+extend-exclude = [
+    "models",
+    "build",
+    "dist",
+    "*.egg-info",
+]
+
+[tool.ruff.lint]
+# Correctness-focused selection for CI: syntax errors, undefined names,
+# unused imports/variables. Style-only rules are intentionally not gated
+# so the Windows-focused codebase can evolve without cosmetic churn.
+select = ["E9", "F"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*.py" = ["F401"]

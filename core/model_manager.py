@@ -302,6 +302,18 @@ class ModelManager:
         cwd_candidate = os.path.abspath(path)
         if os.path.exists(cwd_candidate):
             return cwd_candidate
+        # Bare filenames (e.g. from the Models page assignment combo) are
+        # looked up inside the configured models folder.
+        if os.path.basename(path) == path:
+            configured = str(self.config.get("model_dir", "models") or "models")
+            models_root = (
+                configured
+                if os.path.isabs(configured)
+                else os.path.normpath(os.path.join(self._config_base(), configured))
+            )
+            models_candidate = os.path.join(models_root, path)
+            if os.path.exists(models_candidate):
+                return os.path.normpath(models_candidate)
         return candidate
 
     def _display_path(self, filesystem_path: str) -> str:
