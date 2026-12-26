@@ -1,50 +1,102 @@
-<!doctype html><meta charset="utf-8"><title>Water Flow</title>
+<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Water Flow</title>
 <style>
 *{box-sizing:border-box}html,body{height:100%;margin:0}
-body{display:flex;flex-direction:column;font:14px "Segoe UI Variable",Inter,"Segoe UI",sans-serif;color:#eee;background:radial-gradient(circle at top,#2a2418,#101210 65%)}
-header,footer{display:flex;gap:8px;align-items:center;padding:12px 16px;background:#ffffff0a}
-#status{flex:1;color:#7FB069}
-button,select,textarea{font:inherit;color:inherit;background:#1d201c;border:1px solid #ffffff22;border-radius:10px;padding:8px 12px}
-#send{background:#E8A33D;color:#161208}button:disabled{opacity:.4}
-main{flex:1;overflow:auto;padding:16px}
-.m{white-space:pre-wrap;max-width:80%;margin:0 0 12px;padding:10px 14px;border-radius:14px;background:#ffffff10;width:fit-content}
-.user{margin-left:auto;background:#E8A33D33}
-#models{font-size:12px;color:#aaa;padding:6px 16px;white-space:pre-wrap;user-select:text}
-textarea{flex:1;resize:none}
+body{display:flex;flex-direction:column;font:14px "Segoe UI Variable",Inter,"Segoe UI",sans-serif;color:#e8eaed;background:#0f1114}
+button,select,textarea,input{font:inherit;color:inherit;background:#1a1e24;border:1px solid #2b313a;border-radius:8px;padding:7px 11px}
+button{cursor:pointer}button:hover{border-color:#E8A33D}button:disabled{opacity:.4;cursor:default}:focus-visible{outline:2px solid #E8A33D}
+header{display:flex;gap:10px;align-items:center;padding:8px 12px;border-bottom:1px solid #232830}
+#status{flex:1;color:#7FB069;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+#wrap{flex:1;display:flex;min-height:0}
+aside{width:240px;display:flex;flex-direction:column;gap:6px;padding:10px;background:#13161a;border-right:1px solid #232830;overflow:auto}
+body.closed aside{display:none}
+.on{border-color:#E8A33D;color:#E8A33D}
+.row{display:flex;gap:4px}.row button:first-child{flex:1;text-align:left;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+section{flex:1;display:none;flex-direction:column;min-width:0}section.show{display:flex}
+#log,.empty{flex:1;overflow:auto;padding:20px}
+.empty{text-align:center;align-content:center;color:#9aa3ad}
+.m{max-width:760px;margin:0 auto 12px;padding:10px 14px;border-radius:12px;background:#171b20;white-space:pre-wrap;overflow-wrap:anywhere}
+.user{background:#2b2418}.m small{display:block;color:#7d8691;margin-bottom:4px}
+pre{background:#0a0c0e;padding:10px;border-radius:8px;overflow:auto}
+footer{display:flex;gap:8px;align-items:flex-end;max-width:800px;width:100%;margin:0 auto;padding:10px}
+textarea{flex:1;resize:none;max-height:180px}
+#mic.on{animation:p 1s infinite}@keyframes p{50%{opacity:.4}}
+dialog{width:min(520px,92vw);color:inherit;background:#171b20;border:1px solid #2b313a;border-radius:12px}
+dialog input{width:100%}dialog .row{margin-top:6px}
+@media(max-width:700px){aside{position:fixed;top:52px;bottom:0;z-index:2}}
 </style>
-<header><b>🍁 Ember</b><span id="status">Idle</span>
-<select id="mode"><option value="orchestrator">General</option><option value="coder">Code</option><option value="backup">Backup</option></select>
-<button id="rescan">Rescan models</button><button id="clear">New chat</button></header>
-<div id="models"></div><main id="log"></main>
-<footer><textarea id="input" rows="2" placeholder="Ask Ember…  (Enter to send, Esc twice to stop)"></textarea><button id="send">Send</button><button id="stop">Stop</button></footer>
+<header><button id="menu" title="Sidebar (Ctrl+B)">☰</button><b>🍁 Water Flow</b><span id="status">Idle</span>
+<button id="pill" title="Model Manager (Ctrl+M)"></button><button id="help" title="Shortcuts (Ctrl+/)">?</button></header>
+<div id="wrap">
+<aside><div class="row"><button data-tab="chat">Chat</button></div><div class="row"><button data-tab="agent">Agent / Workflow</button></div><div class="row"><button data-tab="conn">Connectors</button></div>
+<hr style="width:100%;border-color:#232830"><button id="new">+ New chat</button><div id="sessions"></div></aside>
+<section id="chat"><div id="log"></div>
+<footer><button id="mic" title="Voice (Ctrl+Space)">🎤</button><textarea id="input" rows="1" placeholder="Message Ember…"></textarea><button id="send">Send</button><button id="stop" hidden>Stop</button></footer></section>
+<section id="agent"><div class="empty"><h2>Agent / Workflow</h2>Screen control and execution modes are not built yet.<br>Ember can only chat in this version.</div></section>
+<section id="conn"><div class="empty"><h2>Connectors</h2>No connectors yet. Blender is planned first.</div></section>
+</div>
+<dialog id="models"><h3>Models</h3><div id="slots"></div><p>Drop a .gguf file on the window to import it. Keep Qwen, Coder or Phi in the filename so it gets a role.</p><small id="dir"></small>
+<form method="dialog" class="row"><button type="button" id="rescan">Rescan</button><button>Close</button></form></dialog>
+<dialog id="keys"><h3>Shortcuts</h3><pre>Enter  send        Shift+Enter  new line
+Ctrl+Space  voice  Ctrl+D  voice on/off
+Esc Esc  stop      Ctrl+K  quick switcher
+Ctrl+N  new chat   Ctrl+B  sidebar
+Ctrl+M  models     Ctrl+/  this list
+Ctrl+Alt+Space  show window (global)</pre><form method="dialog"><button>Close</button></form></dialog>
+<dialog id="pal"><input id="find" placeholder="Chats, modes, actions…"><div id="hits"></div></dialog>
 <script>
 const {invoke}=window.__TAURI__.core,{listen}=window.__TAURI__.event,$=id=>document.getElementById(id);
-let history=[],reply=null,text='',busy=false,esc=0;
-function bubble(cls,t){const d=document.createElement('div');d.className='m '+cls;d.textContent=t;$('log').append(d);d.scrollIntoView();return d}
-function setBusy(b){busy=b;$('send').disabled=$('clear').disabled=b}
-async function scan(){const [dir,slots]=await invoke('scan');$('models').textContent='Models folder: '+dir+'\n'+slots.map(([s,f])=>s+': '+(f||'missing')).join('  ·  ')}
-async function send(){
-  const q=$('input').value.trim();if(!q||busy)return;$('input').value='';
-  const cmd=await invoke('parse_command',{text:q});
-  if(cmd){$('mode').value=cmd;bubble('',cmd+' mode selected. It loads with your next message.');return}
-  history.push({role:'user',content:q});bubble('user',q);reply=bubble('','…');text='';setBusy(true);
-  try{await invoke('send',{mode:$('mode').value,messages:history})}catch(e){finish(String(e))}
-}
-function finish(err){
-  if(!busy)return;
-  if(text)history.push({role:'assistant',content:text});else history.pop();
-  reply.textContent=err?(text+'\n⚠ '+err).trim():text||'(stopped)';setBusy(false);
-}
-(async()=>{
-  await listen('token',e=>{text+=e.payload;reply.textContent=text;reply.scrollIntoView(false)});
-  await listen('status',e=>$('status').textContent=e.payload.state);
-  await listen('done',e=>finish(e.payload));
-  scan();
-})();
-$('send').onclick=send;$('stop').onclick=()=>invoke('stop');$('rescan').onclick=scan;
-$('clear').onclick=()=>{history=[];$('log').textContent=''};
-addEventListener('keydown',e=>{
-  if(e.key==='Enter'&&!e.shiftKey&&e.target===$('input')){e.preventDefault();send()}
-  if(e.key==='Escape'){if(Date.now()-esc<800)invoke('stop');esc=Date.now()}
-});
+const NAMES={orchestrator:'General',coder:'Code',backup:'Backup'};
+let chats=[],cur,mode='orchestrator',busy=false,live=null,esc=0,files={};
+try{chats=JSON.parse(localStorage.getItem('wf-chats'))||[]}catch{}
+const save=()=>{try{localStorage.setItem('wf-chats',JSON.stringify(chats))}catch{$('status').textContent='Could not save chat history'}};
+function el(tag,text,parent,cls){const e=document.createElement(tag);e.textContent=text;if(cls)e.className=cls;parent?.append(e);return e}
+function tab(id){document.querySelectorAll('section').forEach(s=>s.classList.toggle('show',s.id===id));document.querySelectorAll('[data-tab]').forEach(b=>b.classList.toggle('on',b.dataset.tab===id))}
+function newChat(){if(busy)return;cur=chats.find(c=>!c.msgs.length);if(!cur){cur={title:'New chat',msgs:[]};chats.unshift(cur)}render();tab('chat');$('input').focus()}
+function sessions(){$('sessions').textContent='';for(const c of chats){const r=el('div','',$('sessions'),'row');
+ el('button',c.title,r,c===cur?'on':'').onclick=()=>{if(!busy){cur=c;render();tab('chat')}};
+ el('button','✎',r).onclick=()=>{const i=document.createElement('input');i.value=c.title;r.replaceChildren(i);i.focus();i.onblur=()=>{c.title=i.value.trim()||c.title;save();sessions()};i.onkeydown=e=>{if(e.key==='Enter')i.blur()}};
+ el('button','✕',r).onclick=e=>{if(busy)return;const b=e.target;if(b.textContent==='✕'){b.textContent='Delete?';return}chats=chats.filter(x=>x!==c);save();c===cur?newChat():sessions()}}}
+function body(box,t){box.textContent='';t.split('```').forEach((part,i)=>{if(i%2){const code=part.replace(/^[\w+-]*\n/,''),pre=el('pre','',box);el('button','Copy code',pre).onclick=()=>navigator.clipboard.writeText(code);el('div',code,pre)}else if(part)el('span',part,box)})}
+function card(m){const d=el('div','',$('log'),'m '+m.role);el('small',(m.role==='user'?'You':'Ember')+' · '+new Date(m.at).toLocaleTimeString(),d);body(el('div','',d),m.content);return d}
+function render(){$('log').textContent='';cur.msgs.forEach(card);
+ if(!cur.msgs.length){const e=el('div','',$('log'),'empty');el('h1','🍁 Water Flow',e);for(const p of ['Explain this error','Write a Blender script','Plan my day'])el('button',p,e).onclick=()=>{$('input').value=p+': ';$('input').focus()}}
+ else if(!busy){const last=cur.msgs.at(-1);const r=el('div','',$('log'),'m');el('button','Copy reply',r).onclick=()=>navigator.clipboard.writeText(last.content);
+  el('button',last.role==='assistant'?'Regenerate':'Retry',r).onclick=()=>{if(last.role==='assistant')cur.msgs.pop();ask()}}
+ $('log').scrollTop=1e9;sessions()}
+function setBusy(b){busy=b;$('send').hidden=b;$('stop').hidden=!b}
+async function ask(){setBusy(true);render();const m={role:'assistant',content:'',at:Date.now()};live={m,box:card(m).lastChild,chat:cur};
+ try{await invoke('send',{mode,messages:cur.msgs.map(({role,content})=>({role,content}))})}catch(e){finish(String(e))}}
+function finish(err){if(!live)return;const {m,chat}=live;live=null;setBusy(false);if(m.content)chat.msgs.push(m);save();render();if(err)el('div','⚠ '+err,$('log'),'m')}
+function setMode(v){mode=v;pill()}
+function pill(){$('pill').textContent=NAMES[mode]+' · '+(files[mode]||'no model')+' ▾'}
+async function send(){const q=$('input').value.trim();if(!q||busy)return;rec?.stop();$('input').value='';grow();
+ const cmd=await invoke('parse_command',{text:q});if(cmd){setMode(cmd);$('status').textContent=NAMES[cmd]+' mode selected';return}
+ if(!cur.msgs.length)cur.title=q.slice(0,32);cur.msgs.push({role:'user',content:q,at:Date.now()});save();ask()}
+async function scan(){const [dir,slots]=await invoke('scan');$('dir').textContent=dir;$('slots').textContent='';files={};
+ for(const [s,f] of slots){files[s]=f;const r=el('div','',$('slots'),'row');el('button',NAMES[s]+': '+(f||'missing'),r,s===mode?'on':'').onclick=()=>{if(!busy){setMode(s);scan()}}}pill()}
+const open=id=>{if(!$(id).open)$(id).showModal()};
+function palette(){const q=$('find').value.toLowerCase();$('hits').textContent='';
+ const items=[['New chat',newChat],['Model Manager',()=>open('models')],['Shortcuts',()=>open('keys')],...Object.entries(NAMES).map(([k,n])=>['Mode: '+n,()=>{setMode(k);scan()}]),...chats.map(c=>['Chat: '+c.title,()=>{if(!busy){cur=c;render();tab('chat')}}])];
+ for(const [n,f] of items)if(n.toLowerCase().includes(q))el('button',n,el('div','',$('hits'),'row')).onclick=()=>{$('pal').close();f()}}
+const Speech=window.SpeechRecognition||window.webkitSpeechRecognition;let rec=null;
+function voice(){if(rec){rec.stop();return}if(!Speech){$('status').textContent='Voice input is unavailable here';return}
+ rec=new Speech();rec.interimResults=true;rec.continuous=true;const base=$('input').value;
+ rec.onresult=e=>{$('input').value=(base+' '+[...e.results].map(r=>r[0].transcript).join('')).trim();grow()};
+ rec.onerror=e=>$('status').textContent='Voice error: '+e.error;rec.onend=()=>{rec=null;$('mic').classList.remove('on')};
+ try{rec.start();$('mic').classList.add('on');$('status').textContent='Listening (speech may be processed online)';tab('chat')}catch(e){rec=null;$('status').textContent='Voice error: '+e.message}}
+function grow(){const t=$('input');t.style.height='auto';t.style.height=t.scrollHeight+2+'px'}
+addEventListener('keydown',e=>{const k=e.key.toLowerCase();
+ if(e.ctrlKey&&!e.altKey){const act={' ':voice,d:voice,k:()=>{$('find').value='';palette();open('pal')},n:newChat,b:()=>document.body.classList.toggle('closed'),m:()=>open('models'),'/':()=>open('keys')}[k];if(act){e.preventDefault();act()}return}
+ if(k==='escape'){if(Date.now()-esc<800){e.preventDefault();rec?.abort();invoke('stop')}esc=Date.now()}
+ if(k==='enter'&&!e.shiftKey&&!e.isComposing&&e.target===$('input')){e.preventDefault();send()}},true);
+(async()=>{await listen('token',e=>{if(!live)return;live.m.content+=e.payload;body(live.box,live.m.content);$('log').scrollTop=1e9});
+ await listen('status',e=>$('status').textContent=e.payload.state);await listen('done',e=>finish(e.payload));
+ await listen('tauri://drag-drop',async e=>{open('models');for(const path of e.payload.paths){$('dir').textContent='Importing '+path+'…';
+  try{await invoke('import_model',{path});await scan()}catch(x){$('dir').textContent=String(x)}}});
+ await scan()})();
+$('menu').onclick=()=>document.body.classList.toggle('closed');$('pill').onclick=()=>open('models');$('help').onclick=()=>open('keys');
+$('new').onclick=newChat;$('send').onclick=send;$('stop').onclick=()=>invoke('stop');$('mic').onclick=voice;$('rescan').onclick=scan;$('input').oninput=grow;$('find').oninput=palette;
+document.querySelectorAll('[data-tab]').forEach(b=>b.onclick=()=>tab(b.dataset.tab));
+if(innerWidth<700)document.body.classList.add('closed');
+newChat();
 </script>

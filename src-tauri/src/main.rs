@@ -25,6 +25,20 @@ fn scan(app: State<App>) -> (String, Vec<(Slot, Option<String>)>) {
     (app.models.display().to_string(), slots)
 }
 
+// Async so that copying a multi-gigabyte file does not freeze the window.
+#[tauri::command(async)]
+fn import_model(app: State<App>, path: PathBuf) -> Result<(), String> {
+    let name = path.file_name().ok_or("Not a file")?;
+    if !wf_core::valid_gguf(&path) { return Err("Not a valid GGUF file".into()); }
+    let target = app.models.join(name);
+    if target.exists() { return Err("A model with this name is already imported".into()); }
+    let part = target.with_extension("part");
+    fs::copy(&path, &part).and_then(|_| fs::rename(&part, &target)).map_err(|e| {
+        let _ = fs::remove_file(&part);
+        format!("Import failed: {e}")
+    })
+}
+
 #[tauri::command]
 fn parse_command(text: String) -> Option<Slot> { wf_core::command(&text) }
 
@@ -62,7 +76,7 @@ fn main() {
             if let Err(e) = app.global_shortcut().register("ctrl+alt+space") { eprintln!("hotkey: {e}"); }
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![scan, parse_command, send, stop])
+        .invoke_handler(tauri::generate_handler![scan, import_model, parse_command, send, stop])
         .run(tauri::generate_context!())
         .expect("failed to run Water Flow");
 }
